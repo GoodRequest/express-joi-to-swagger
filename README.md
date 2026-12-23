@@ -251,6 +251,32 @@ export const errorResponseSchemas = [
 ]
 ```
 
+Setting **content type** of response by calling `.meta` with `contentType` (`application/json` by default).
+```Typescript
+export const responseSchema = Joi.binary().meta({ contentType: 'application/pdf' })
+```
+
+If the endpoint has multiple responses, define all of them in `responseSchema` by `Joi.alternatives()`. Every schema can set by `.meta`:
+- `contentType` - content type of the response (`application/json` by default)
+- `statusCode` - http status code of the response (success status code of the endpoint by default). It can be one value or an array of values:
+	- specific status code, e.g. `409`
+	- range of status codes, e.g. `'4XX'` (specific status code has precedence over the range)
+	- `'default'` for all status codes which are not documented explicitly
+
+Schemas with the same `statusCode` and `contentType` are merged by `anyOf`.
+```Typescript
+export const responseSchema = Joi.alternatives(
+	// 200
+	Joi.binary().meta({ contentType: 'image/png' }).description('QR code image'),
+	Joi.string().meta({ contentType: 'text/plain' }).description('QR code value'),
+	// 409
+	Joi.object({ code: Joi.string().valid('PASS_EXPIRED').required() }).meta({ statusCode: 409 }),
+	// all other errors
+	Joi.object({ message: Joi.string().required() }).meta({ statusCode: ['4XX', '5XX'] })
+)
+```
+It can be used instead of `errorResponseSchemas`, which are still supported. Full example can be found in [demo](demo/endpoints/v1/users/get.userAvatar.ts).
+
 Implementing custom formatter example.
 ```typescript
 /**

@@ -105,6 +105,24 @@ interface ISwaggerInitInfo {
 	security?: IConfigSecurity
 }
 
+/**
+ * Attributes of `.meta()` which can be used in responseSchema and in the schemas of its `Joi.alternatives()`
+ */
+export interface IResponseMeta {
+	/**
+	 * Content type of the response
+	 * @default application/json
+	 * @example application/pdf
+	 */
+	contentType?: string
+	/**
+	 * Http status code of the response or multiple of them. `4XX` covers the whole range, `default` covers all status codes which are not documented explicitly.
+	 * @default 200
+	 * @example ['4XX', '5XX']
+	 */
+	statusCode?: ResponseStatusCode | ResponseStatusCode[]
+}
+
 export type IEndpointMiddleware = {
 	name: string
 	middlewareArguments: {
@@ -153,6 +171,8 @@ export interface IGenerateSwaggerConfig {
 export type HttpMethod = 'get' | 'post' | 'patch' | 'put' | 'delete'
 
 export type HttpCode = (typeof httpCodes)[number]
+
+export type ResponseStatusCode = HttpCode | '1XX' | '2XX' | '3XX' | '4XX' | '5XX' | 'default'
 
 export type IEndpoint = {
 	path: string

@@ -4,6 +4,7 @@ import permissionMiddleware from '../../../middlewares/permissionMiddleware'
 import { validationMiddleware } from '../../../middlewares/validationMiddleware'
 import * as getUsers from './get.users'
 import * as getUser from './get.user'
+import * as getUserAvatar from './get.userAvatar'
 import * as postUser from './post.user'
 
 import postRouter from './posts'
@@ -24,6 +25,8 @@ export default () => {
 	)
 
 	router.get('/:userID/dashboard', validationMiddleware(getUser.requestSchema), getUser.businessLogic)
+
+	router.get('/:userID/avatar', validationMiddleware(getUserAvatar.requestSchema), getUserAvatar.businessLogic)
 
 	router.post('/', validationMiddleware(postUser.requestSchema), postUser.businessLogic)
 
