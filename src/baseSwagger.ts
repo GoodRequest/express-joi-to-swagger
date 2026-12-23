@@ -1,11 +1,26 @@
 import joiToSwagger, { ComponentsSchema, SwaggerSchema } from 'joi-to-swagger'
-import Joi from 'joi'
-import { includes, map, camelCase, merge, forEach, isEqual } from 'lodash'
+import Joi, { Schema } from 'joi'
+import { includes, map, camelCase, castArray, merge, forEach, groupBy, isEqual, mapValues, pick } from 'lodash'
 
 import getSecuritySchemes, { ISecuritySchemes } from './utils/authSchemes'
 import { AUTH_SCOPE } from './utils/enums'
-import { HttpCode, HttpMethod, IEndpoint, IExternalDocs, IGenerateSwaggerConfig, IInfo, IMiddleware, ISecurity, IServer, ITag } from './types/interfaces'
+import {
+	HttpCode,
+	HttpMethod,
+	IEndpoint,
+	IExternalDocs,
+	IGenerateSwaggerConfig,
+	IInfo,
+	IMiddleware,
+	IResponseMeta,
+	ISecurity,
+	IServer,
+	ITag,
+	ResponseStatusCode
+} from './types/interfaces'
 import { defaultFormatter } from './utils/formatters'
+
+const DEFAULT_CONTENT_TYPE = 'application/json'
 
 interface IRequestParameter {
 	name: string
@@ -23,13 +38,15 @@ interface IRequestBody {
 	}
 }
 
+interface IContent {
+	[contentType: string]: {
+		schema: SwaggerSchema
+	}
+}
+
 interface IResponse {
 	description: string
-	content: {
-		'application/json': {
-			schema: SwaggerSchema
-		}
-	}
+	content?: IContent
 }
 
 interface IRequest {
@@ -42,7 +59,7 @@ interface IRequest {
 	parameters: IRequestParameter[]
 	requestBody?: IRequestBody
 	responses: {
-		[code in HttpCode]?: IResponse
+		[code in ResponseStatusCode]?: IResponse
 	}
 }
 interface IErrorRequest {
@@ -110,6 +127,71 @@ export const createResponseSwaggerSchema = (responseSchema: SwaggerSchema, code:
 	}
 })
 
+const getResponseMeta = (joiSchema: Schema): IResponseMeta => pick(Object.assign({}, ...(joiSchema.$_terms.metas ?? [])), ['contentType', 'statusCode'])
+
+/**
+ * Returns schemas of `Joi.alternatives()`. Conditional alternatives (`.conditional()`) can not be split into separate schemas, so they return empty array.
+ */
+const getAlternatives = (joiSchema: Schema): Schema[] => {
+	const matches: { schema?: Schema }[] = joiSchema.type === 'alternatives' ? joiSchema.$_terms.matches : []
+	const schemas = matches.flatMap(({ schema }) => schema ?? [])
+
+	return schemas.length === matches.length ? schemas : []
+}
+
+const hasResponseMeta = (joiSchema: Schema): boolean => {
+	const { contentType, statusCode } = getResponseMeta(joiSchema)
+
+	return !!contentType || !!statusCode || getAlternatives(joiSchema).some(hasResponseMeta)
+}
+
+/**
+ * Splits `Joi.alternatives()` into separate responses, if any of its schemas defines content type or status code. Schema with multiple status codes is returned for each of them.
+ * Schemas without own `contentType` / `statusCode` inherit it from the parent.
+ */
+const splitResponses = (joiSchema: Schema, parentMeta: Required<IResponseMeta>): { joiSchema: Schema; contentType: string; statusCode: ResponseStatusCode }[] => {
+	const meta = { ...parentMeta, ...getResponseMeta(joiSchema) }
+	const alternatives = getAlternatives(joiSchema)
+
+	if (alternatives.some(hasResponseMeta)) {
+		return alternatives.flatMap((alternative) => splitResponses(alternative, meta))
+	}
+
+	return castArray(meta.statusCode).map((statusCode) => ({ joiSchema, contentType: meta.contentType, statusCode }))
+}
+
+/**
+ * Creates responses of all http status codes and content types defined in the schema
+ * @param {Schema} joiSchema
+ * @param {HttpCode} code Status code of schemas which do not define their own `statusCode`
+ * @param {(joiSchema: Schema) => SwaggerSchema} convertJoiSchema
+ * @returns {IRequest['responses']}
+ */
+const createResponsesSwaggerSchema = (joiSchema: Schema, code: HttpCode, convertJoiSchema: (joiSchema: Schema) => SwaggerSchema): IRequest['responses'] => {
+	const responses = splitResponses(joiSchema, { contentType: DEFAULT_CONTENT_TYPE, statusCode: code })
+
+	return mapValues(groupBy(responses, 'statusCode'), (statusCodeResponses, statusCode) => {
+		const content: IContent = mapValues(groupBy(statusCodeResponses, 'contentType'), (contentTypeResponses) => {
+			const swaggerSchemas = contentTypeResponses.map((response) => convertJoiSchema(response.joiSchema))
+
+			return { schema: swaggerSchemas.length > 1 ? { anyOf: swaggerSchemas } : swaggerSchemas[0] }
+		})
+
+		if (statusCode === 'default') {
+			return { description: 'Other responses', content }
+		}
+
+		// ranges (e.g. 4XX) are handled by their first code (e.g. 400)
+		const httpCode = Number(statusCode.replace('XX', '00')) as HttpCode
+
+		return {
+			description: formatResponseDescription(httpCode),
+			// do not include response schema for 3xx codes (redirects)
+			content: httpCode < 300 || httpCode >= 400 ? content : undefined
+		}
+	})
+}
+
 const createRequestBodySwaggerSchema = (requestBodyDataSchema: SwaggerSchema) => ({
 	content: {
 		'application/json': {
@@ -144,18 +226,23 @@ function generateEndpointSwaggerSchema(endpoint: IEndpoint, sharedComponents: Co
 		.map((methodData) => {
 			try {
 				const { method, responses, security, middlewares } = methodData
+				const convertJoiSchema = (joiSchema: Schema) => {
+					const { swagger, components } = joiToSwagger(joiSchema)
+
+					if (components) {
+						checkUniqueSharedSchema(sharedComponents, components)
+						merge(sharedComponents, components)
+					}
+
+					return swagger
+				}
+
 				// handle responses
-				const responsesSwaggerSchema = responses
+				const responsesSwaggerSchema: IRequest['responses'] = responses
 					.map((response) => {
 						const { responseJoiSchema, code } = response
-						const { swagger: responseJoiSchemaSwagger, components } = joiToSwagger(responseJoiSchema)
 
-						if (components) {
-							checkUniqueSharedSchema(sharedComponents, components)
-							merge(sharedComponents, components)
-						}
-
-						return createResponseSwaggerSchema(responseJoiSchemaSwagger, code)
+						return createResponsesSwaggerSchema(responseJoiSchema, code, convertJoiSchema)
 					})
 					.reduce(
 						(prev, responseSwaggerSchema) => ({
